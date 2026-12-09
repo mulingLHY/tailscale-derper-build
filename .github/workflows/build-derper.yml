@@ -33,7 +33,7 @@ jobs:
           fetch-depth: 1
 
       - name: Set up Go from upstream go.mod
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: tailscale/go.mod
           check-latest: true
@@ -43,6 +43,13 @@ jobs:
           python3 scripts/patch-cert.py tailscale/cmd/derper/cert.go
           git -C tailscale diff --check
           git -C tailscale --no-pager diff -- cmd/derper/cert.go
+          # Verify the independent certificate SAN validation remains intact.
+          grep -F 'x509Cert.VerifyHostname(hostname)' tailscale/cmd/derper/cert.go
+          # Verify the ClientHello SNI rejection is gone.
+          if grep -F 'cert mismatch with hostname:' tailscale/cmd/derper/cert.go; then
+            echo "SNI hostname rejection is still present" >&2
+            exit 1
+          fi
 
       - name: Build derper
         working-directory: tailscale
