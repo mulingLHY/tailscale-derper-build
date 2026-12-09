@@ -1,0 +1,86 @@
+name: Build patched Tailscale DERP
+
+on:
+  workflow_dispatch:
+    inputs:
+      tailscale_ref:
+        description: "Tailscale tag, branch, or commit to build"
+        required: true
+        default: "v1.106.4"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: derper-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: linux/amd64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Checkout Tailscale source
+        uses: actions/checkout@v4
+        with:
+          repository: tailscale/tailscale
+          ref: ${{ inputs.tailscale_ref }}
+          path: tailscale
+          fetch-depth: 1
+
+      - name: Set up Go from upstream go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tailscale/go.mod
+          check-latest: true
+
+      - name: Apply narrowly scoped SNI patch
+        run: |
+          python3 scripts/patch-cert.py tailscale/cmd/derper/cert.go
+          git -C tailscale diff --check
+          git -C tailscale --no-pager diff -- cmd/derper/cert.go
+
+      - name: Build derper
+        working-directory: tailscale
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir -p ../dist
+          go build -trimpath -ldflags="-s -w" -o ../dist/derper ./cmd/derper
+          file ../dist/derper
+          go version -m ../dist/derper
+          ../dist/derper -version
+
+      - name: Write build metadata and checksum
+        working-directory: tailscale
+        run: |
+          {
+            echo "Tailscale ref: ${{ inputs.tailscale_ref }}"
+            echo "Tailscale commit: $(git rev-parse HEAD)"
+            echo "Go: $(go version)"
+            echo "Target: linux/amd64"
+            echo "CGO_ENABLED: 0"
+            echo "Patch: removed manualCertManager.getCertificate SNI hostname equality check only"
+            echo "Build UTC: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          } > ../dist/BUILD-INFO.txt
+          cd ../dist
+          sha256sum derper > SHA256SUMS
+          cat BUILD-INFO.txt
+          cat SHA256SUMS
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: derper-linux-amd64-${{ inputs.tailscale_ref }}-${{ github.run_number }}
+          path: |
+            dist/derper
+            dist/SHA256SUMS
+            dist/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 30
